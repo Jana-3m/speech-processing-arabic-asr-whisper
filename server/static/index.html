@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Arabic speech recognition</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --ink:#1c2430; --muted:#5b6673; --line:#dde2e8; --accent:#1f5eff; --ok:#16794c; --warn:#a15c00; --bad:#b3261e; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background:var(--bg); color:var(--ink); }
+  main { max-width: 860px; margin: 0 auto; padding: 24px 16px 48px; }
+  h1 { font-size: 1.5rem; margin: 0 0 4px; }
+  p.lead { margin: 0 0 20px; color: var(--muted); line-height: 1.5; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px; margin-bottom: 16px; }
+  .row { display:flex; flex-wrap:wrap; gap:10px; align-items:center; }
+  button { font: inherit; padding: 9px 16px; border-radius: 8px; border: 1px solid var(--line); background:#fff; color:var(--ink); cursor:pointer; }
+  button.primary { background: var(--accent); border-color: var(--accent); color:#fff; }
+  button.rec.on { background: var(--bad); border-color: var(--bad); color:#fff; }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  label { color: var(--muted); font-size: .92rem; }
+  select, input[type=file] { font: inherit; }
+  #status { font-size: .92rem; padding: 6px 10px; border-radius: 6px; background:#eef1f5; color: var(--muted); display:inline-block; }
+  #status.ready { background:#e6f4ec; color: var(--ok); } #status.error { background:#fbe9e7; color: var(--bad); }
+  audio { width: 100%; margin-top: 12px; }
+  #text { direction: rtl; text-align: right; font-size: 1.35rem; line-height: 1.8; min-height: 3.2em; white-space: pre-wrap; }
+  .meta { color: var(--muted); font-size: .9rem; margin-top: 8px; line-height: 1.6; }
+  .warn { color: var(--warn); }
+  .err { color: var(--bad); }
+  table { width:100%; border-collapse: collapse; font-size: .95rem; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  td.ar { direction: rtl; text-align: right; }
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Arabic speech recognition</h1>
+  <p class="lead">Whisper-small fine-tuned on Arabic speech from the MASC corpus. Record with the microphone or upload an audio file. The output has no diacritics or punctuation, which is the format used in training and evaluation.</p>
+
+  <div class="card">
+    <div class="row">
+      <span id="status">Checking the server...</span>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="row">
+      <button id="rec" class="rec">Record</button>
+      <span>or</span>
+      <input id="file" type="file" accept="audio/*">
+    </div>
+    <audio id="player" controls class="hidden"></audio>
+    <div class="row" style="margin-top:12px">
+      <label>Beam size
+        <select id="beam"><option value="1">1 (greedy, fastest)</option><option value="2">2</option><option value="4">4</option><option value="5">5</option></select>
+      </label>
+      <label><input id="norm" type="checkbox" checked> Normalise output</label>
+      <button id="go" class="primary" disabled>Transcribe</button>
+    </div>
+    <div id="msg" class="meta"></div>
+  </div>
+
+  <div class="card">
+    <strong>Transcription</strong>
+    <div id="text"></div>
+    <div id="meta" class="meta"></div>
+    <div id="flags" class="meta warn"></div>
+    <button id="copy" class="hidden" style="margin-top:10px">Copy text</button>
+  </div>
+
+  <div class="card hidden" id="segcard">
+    <strong>Segments</strong>
+    <table><thead><tr><th>Time (s)</th><th>Text</th><th>Confidence</th></tr></thead><tbody id="segs"></tbody></table>
+  </div>
+</main>
+
+<script>
+(() => {
+  // The page talks to the server it was loaded from. A different server can be set with ?api=https://host
+  const API = (new URLSearchParams(location.search).get("api") || "").replace(/\/$/, "");
+  const $ = (id) => document.getElementById(id);
+  let blob = null, recorder = null, chunks = [], stream = null;
+
+  async function health() {
+    try {
+      const r = await fetch(API + "/health");
+      const h = await r.json();
+      const s = $("status");
+      if (h.status === "ready") { s.textContent = "Model ready (" + h.device + ")"; s.className = "ready"; refresh(); return; }
+      if (h.status === "error") { s.textContent = "Model failed to load: " + h.error; s.className = "error"; return; }
+      s.textContent = "Model loading, this can take a minute after the server starts..."; s.className = "";
+    } catch (e) { $("status").textContent = "Server not reachable"; $("status").className = "error"; }
+    setTimeout(health, 4000);
+  }
+  function refresh() { $("go").disabled = !blob || $("status").className !== "ready"; }
+
+  // Decode any browser-supported audio and re-encode as 16 kHz mono 16-bit WAV, so the server needs no ffmpeg.
+  async function toWav16k(b) {
+    const buf = await b.arrayBuffer();
+    const ac = new (window.AudioContext || window.webkitAudioContext)();
+    const dec = await ac.decodeAudioData(buf);
+    ac.close();
+    const n = Math.ceil(dec.duration * 16000);
+    const off = new OfflineAudioContext(1, n, 16000);
+    const src = off.createBufferSource();
+    src.buffer = dec; src.connect(off.destination); src.start();
+    const out = (await off.startRendering()).getChannelData(0);
+    const wav = new DataView(new ArrayBuffer(44 + out.length * 2));
+    const w = (o, s) => { for (let i = 0; i < s.length; i++) wav.setUint8(o + i, s.charCodeAt(i)); };
+    w(0, "RIFF"); wav.setUint32(4, 36 + out.length * 2, true); w(8, "WAVEfmt ");
+    wav.setUint32(16, 16, true); wav.setUint16(20, 1, true); wav.setUint16(22, 1, true);
+    wav.setUint32(24, 16000, true); wav.setUint32(28, 32000, true); wav.setUint16(32, 2, true); wav.setUint16(34, 16, true);
+    w(36, "data"); wav.setUint32(40, out.length * 2, true);
+    for (let i = 0; i < out.length; i++) { const v = Math.max(-1, Math.min(1, out[i])); wav.setInt16(44 + i * 2, v < 0 ? v * 0x8000 : v * 0x7fff, true); }
+    return new Blob([wav], { type: "audio/wav" });
+  }
+
+  function setAudio(b) {
+    blob = b;
+    const p = $("player"); p.src = URL.createObjectURL(b); p.classList.remove("hidden");
+    $("msg").textContent = ""; refresh();
+  }
+
+  $("file").addEventListener("change", (e) => { if (e.target.files[0]) setAudio(e.target.files[0]); });
+
+  $("rec").addEventListener("click", async () => {
+    const btn = $("rec");
+    if (recorder && recorder.state === "recording") { recorder.stop(); return; }
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch (e) { $("msg").innerHTML = '<span class="err">Microphone not available: ' + e.message + "</span>"; return; }
+    chunks = []; recorder = new MediaRecorder(stream);
+    recorder.ondataavailable = (ev) => chunks.push(ev.data);
+    recorder.onstop = () => {
+      stream.getTracks().forEach((t) => t.stop());
+      btn.textContent = "Record"; btn.classList.remove("on");
+      setAudio(new Blob(chunks, { type: recorder.mimeType || "audio/webm" }));
+    };
+    recorder.start(); btn.textContent = "Stop"; btn.classList.add("on");
+  });
+
+  $("go").addEventListener("click", async () => {
+    $("go").disabled = true; $("msg").textContent = "Transcribing...";
+    $("text").textContent = ""; $("meta").textContent = ""; $("flags").textContent = ""; $("segcard").classList.add("hidden"); $("copy").classList.add("hidden");
+    try {
+      const wav = await toWav16k(blob);
+      const fd = new FormData();
+      fd.append("file", wav, "audio.wav");
+      fd.append("beam_size", $("beam").value);
+      fd.append("normalise", $("norm").checked ? "true" : "false");
+      const r = await fetch(API + "/api/transcribe", { method: "POST", body: fd });
+      const j = await r.json();
+      if (!r.ok) throw new Error(j.detail || r.statusText);
+      $("text").textContent = j.text || "(no speech detected)";
+      const conf = j.confidence == null ? "n/a" : Math.round(100 * j.confidence) + "%";
+      $("meta").textContent = "Confidence " + conf + " | audio " + j.duration_s + " s | processing " + j.elapsed_s + " s" + (j.rtf != null ? " | real-time factor " + j.rtf : "") + " | " + j.device;
+      $("flags").textContent = j.flags.length ? "Warnings: " + j.flags.join("; ") : "";
+      const tb = $("segs"); tb.innerHTML = "";
+      j.segments.forEach((s) => {
+        const tr = document.createElement("tr");
+        [s.start + "-" + s.end, s.text, s.confidence == null ? "n/a" : Math.round(100 * s.confidence) + "%"].forEach((v, i) => {
+          const td = document.createElement("td"); td.textContent = v; if (i === 1) td.className = "ar"; tr.appendChild(td);
+        });
+        tb.appendChild(tr);
+      });
+      if (j.segments.length) $("segcard").classList.remove("hidden");
+      $("copy").classList.remove("hidden");
+      $("msg").textContent = "";
+    } catch (e) { $("msg").innerHTML = '<span class="err">' + String(e.message).replace(/</g, "&lt;") + "</span>"; }
+    refresh();
+  });
+
+  $("copy").addEventListener("click", () => navigator.clipboard.writeText($("text").textContent));
+  health();
+})();
+</script>
+</body>
+</html>
