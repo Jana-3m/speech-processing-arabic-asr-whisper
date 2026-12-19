@@ -1,0 +1,57 @@
+# Whisper-small fine-tuning for (Egyptian) Arabic. Recipe follows Talafha et al. (INTERSPEECH 2023), Sec. 4.1,
+# scaled down for a single 16 GB GPU (Colab / Kaggle).
+seed: 13
+
+model:
+  name: openai/whisper-small
+  language: arabic
+  freeze_conv_frontend: true        # paper: feature-extraction layer frozen
+  spec_augment:
+    enabled: true
+    mask_time_prob: 0.05
+    mask_feature_prob: 0.0
+  lora:                             # set enabled: true for whisper-medium / large (needs `pip install peft`)
+    enabled: false
+    r: 32
+    alpha: 64
+    dropout: 0.05
+
+data:
+  train_manifest: data/train.jsonl
+  dev_manifest: data/dev.jsonl
+  test_manifest: data/test.jsonl
+  min_train_hours: 10               # project requirement: >= 10 h of speech
+  min_audio_s: 0.5
+  max_audio_s: 30.0                 # Whisper window
+  augment:
+    enabled: true
+    speeds: [0.9, 1.0, 1.1]         # speed perturbation
+    noise_prob: 0.2
+    snr_db: [10, 30]
+
+text:                               # normalisation used for training targets AND scoring (paper protocol)
+  remove_diacritics: true
+  remove_tatweel: true
+  remove_latin: true
+  remove_punctuation: true
+  orthographic: false               # keep false for training; the orthographic variant is reported separately
+  digits_to_western: true
+
+train:
+  output_dir: outputs/whisper_small
+  per_device_train_batch_size: 8
+  per_device_eval_batch_size: 8
+  gradient_accumulation_steps: 4    # effective batch 32 (paper: 256 on 4 big GPUs)
+  learning_rate: 1.0e-5             # paper
+  warmup_steps: 500                 # paper
+  lr_scheduler: linear              # paper does not state the decay; linear is the HF default
+  max_steps: 4000
+  eval_steps: 500
+  logging_steps: 25
+  early_stopping_patience: 3        # paper
+  eval_max_samples: 600             # evaluate on a dev subset during training to save time
+  gradient_checkpointing: true
+  precision: auto                   # auto | fp16 | bf16 | fp32
+  generation_max_length: 225        # paper
+  num_workers: 2
+  weight_decay: 0.0

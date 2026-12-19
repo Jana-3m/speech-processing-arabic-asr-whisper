@@ -1,0 +1,15 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "arasr"
+version = "0.1.0"
+description = "Arabic ASR: Whisper fine-tuning, evaluation and demo (Phase 2 implementation of Talafha et al., 2023)"
+requires-python = ">=3.9"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

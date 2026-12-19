@@ -1,0 +1,6 @@
+# Tiny config to check the pipeline runs end to end on synthetic data (NOT a real experiment).
+seed: 13
+model: {name: openai/whisper-tiny, language: arabic, freeze_conv_frontend: true, spec_augment: {enabled: true, mask_time_prob: 0.05}, lora: {enabled: false}}
+data: {train_manifest: synthetic_data/train.jsonl, dev_manifest: synthetic_data/dev.jsonl, test_manifest: synthetic_data/test.jsonl, min_train_hours: 0, max_audio_s: 30.0, augment: {enabled: true}}
+text: {}
+train: {output_dir: outputs/smoke, per_device_train_batch_size: 2, per_device_eval_batch_size: 2, gradient_accumulation_steps: 1, learning_rate: 1.0e-5, warmup_steps: 2, max_steps: 6, eval_steps: 3, logging_steps: 1, early_stopping_patience: 3, eval_max_samples: 8, gradient_checkpointing: false, precision: auto, num_workers: 0}

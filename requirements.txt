@@ -1,0 +1,18 @@
+# Core (training / inference)
+torch>=2.1
+torchaudio>=2.1
+transformers>=4.41,<5
+accelerate>=0.30
+# Audio + utilities
+librosa>=0.10
+soundfile>=0.12
+numpy>=1.24
+pyyaml>=6.0
+tensorboard>=2.14
+# Demo
+gradio>=4,<6.0
+pandas>=2.0
+# Optional: LoRA for larger Whisper models (set model.lora.enabled=true in the config)
+# peft>=0.10
+# Dev
+pytest>=7.0
